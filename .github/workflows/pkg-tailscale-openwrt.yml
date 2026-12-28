@@ -34,7 +34,7 @@ concurrency:
 env:
   OPENWRT_RELEASE: "25.12"
   OPENWRT_ARCH: "aarch64_cortex-a53"
-  GOARCH: "arm64"
+  TARGET_GOARCH: "arm64"
   TS_FEATURES: "osrouter,cli,health,gro,listenrawdisco,advertiseroutes,useroutes,nattraversal,tailnetlock,advertiseexitnode"
 
 jobs:

@@ -7,7 +7,7 @@ VERSION="${VERSION:?VERSION is required (e.g. 1.92.3)}"
 VERSION="${VERSION#v}"
 PKG_RELEASE="${PKG_RELEASE:-1}"
 OPENWRT_ARCH="${OPENWRT_ARCH:-aarch64_cortex-a53}"
-GOARCH="${GOARCH:-arm64}"
+TARGET_GOARCH="${TARGET_GOARCH:-${GOARCH:-arm64}}"
 TS_FEATURES="${TS_FEATURES:-osrouter,cli,health,gro,listenrawdisco,advertiseroutes,useroutes,nattraversal,tailnetlock,advertiseexitnode}"
 APK_TOOLS_IMAGE="${APK_TOOLS_IMAGE:-alpine:3.23}"
 SRC_DIR="${SRC_DIR:?SRC_DIR (path to tailscale source) is required}"
@@ -22,7 +22,7 @@ mkdir -p "${STAGE_DIR}/usr/sbin" "${STAGE_DIR}/etc/init.d" "${STAGE_DIR}/etc/con
 echo "==> Resolving Tailscale feature tags (--min --add=${TS_FEATURES})"
 pushd "${SRC_DIR}" >/dev/null
 
-TAGS="$(./tool/go run ./cmd/featuretags --min --add="${TS_FEATURES}")"
+TAGS="$(env -u GOOS -u GOARCH ./tool/go run ./cmd/featuretags --min --add="${TS_FEATURES}")"
 case ",${TAGS}," in
   *,ts_include_cli,*) ;;
   *) TAGS="${TAGS},ts_include_cli" ;;
@@ -32,8 +32,8 @@ echo "==> Build tags: ${TAGS}"
 LONG_STAMP="${VERSION}-r${PKG_RELEASE} (OpenWrt ${OPENWRT_ARCH})"
 SHORT_STAMP="${VERSION}"
 
-echo "==> Building tailscale multicall binary (GOOS=linux GOARCH=${GOARCH}, no UPX)"
-CGO_ENABLED=0 GOOS=linux GOARCH="${GOARCH}" ./tool/go build \
+echo "==> Building tailscale multicall binary (GOOS=linux GOARCH=${TARGET_GOARCH}, no UPX)"
+CGO_ENABLED=0 GOOS=linux GOARCH="${TARGET_GOARCH}" ./tool/go build \
   -trimpath \
   -tags "${TAGS}" \
   -ldflags="-s -w -X 'tailscale.com/version.longStamp=${LONG_STAMP}' -X 'tailscale.com/version.shortStamp=${SHORT_STAMP}'" \
