@@ -12,15 +12,20 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Tailscale version tag (leave empty for latest release, e.g. 1.92.3 or v1.92.3)"
+        description: "Tailscale version tag (leave empty for latest release, e.g. 1.106.7 or v1.106.7)"
         required: false
         default: ""
         type: string
       pkg_release:
-        description: "Package release number (APK -r<N>)"
+        description: "Override PKG_RELEASE from packages/tailscale-openwrt/pkg.env (leave empty to use pkg.env)"
         required: false
-        default: "1"
+        default: ""
         type: string
+      force_rebuild:
+        description: "Build even if VERSION-r<PKG_RELEASE> already exists in REPO_BASE_URL"
+        required: false
+        default: false
+        type: boolean
       skip_upload:
         description: "Build & save GitHub Artifact only, skip uploading to VPS"
         required: false
@@ -46,11 +51,14 @@ jobs:
       pkg_release: ${{ steps.ver.outputs.pkg_release }}
       should_build: ${{ steps.check.outputs.should_build }}
     steps:
-      - name: Resolve Tailscale version
+      - name: Checkout packaging repo
+        uses: actions/checkout@v4
+
+      - name: Resolve Tailscale version and PKG_RELEASE
         id: ver
         env:
           INPUT_VERSION: ${{ inputs.version }}
-          INPUT_RELEASE: ${{ inputs.pkg_release || '1' }}
+          INPUT_RELEASE: ${{ inputs.pkg_release }}
           GH_TOKEN: ${{ github.token }}
         run: |
           if [ -n "$INPUT_VERSION" ]; then
@@ -64,26 +72,35 @@ jobs:
           fi
           VERSION="${RAW#v}"
           TAG="v${VERSION}"
+
+          if [ -n "$INPUT_RELEASE" ]; then
+            PKG_RELEASE="$INPUT_RELEASE"
+          else
+            # shellcheck source=/dev/null
+            source packages/tailscale-openwrt/pkg.env
+            PKG_RELEASE="${PKG_RELEASE:-1}"
+          fi
+
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
-          echo "pkg_release=${INPUT_RELEASE}" >> "$GITHUB_OUTPUT"
-          echo "Resolved Tailscale ${TAG} (r${INPUT_RELEASE})"
+          echo "pkg_release=${PKG_RELEASE}" >> "$GITHUB_OUTPUT"
+          echo "Resolved Tailscale ${TAG}-r${PKG_RELEASE}"
 
       - name: Check if package already exists in published repo
         id: check
         env:
           REPO_BASE_URL: ${{ vars.REPO_BASE_URL }}
-          EVENT_NAME: ${{ github.event_name }}
+          FORCE_REBUILD: ${{ inputs.force_rebuild }}
           VERSION: ${{ steps.ver.outputs.version }}
           PKG_RELEASE: ${{ steps.ver.outputs.pkg_release }}
         run: |
-          if [ "$EVENT_NAME" != "schedule" ] || [ -z "$REPO_BASE_URL" ]; then
+          if [ "$FORCE_REBUILD" = "true" ] || [ -z "$REPO_BASE_URL" ]; then
             echo "should_build=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           PKG_URL="${REPO_BASE_URL%/}/openwrt/${OPENWRT_RELEASE}/${OPENWRT_ARCH}/tailscale-${VERSION}-r${PKG_RELEASE}.apk"
           if curl -fsI "$PKG_URL" >/dev/null 2>&1; then
-            echo "Package already published at ${PKG_URL}, skipping scheduled rebuild."
+            echo "::notice::Package already published at ${PKG_URL}. Bump PKG_RELEASE in packages/tailscale-openwrt/pkg.env to publish a new build for the same upstream version."
             echo "should_build=false" >> "$GITHUB_OUTPUT"
           else
             echo "should_build=true" >> "$GITHUB_OUTPUT"
