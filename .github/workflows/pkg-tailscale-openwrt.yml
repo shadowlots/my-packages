@@ -1,0 +1,144 @@
+name: Build tailscale (OpenWrt 25.12 aarch64_cortex-a53)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "packages/tailscale-openwrt/**"
+      - ".github/workflows/pkg-tailscale-openwrt.yml"
+  schedule:
+    # 每周一北京时间 04:00 检查上游新版本
+    - cron: "0 20 * * 0"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Tailscale version tag (leave empty for latest release, e.g. 1.92.3 or v1.92.3)"
+        required: false
+        default: ""
+        type: string
+      pkg_release:
+        description: "Package release number (APK -r<N>)"
+        required: false
+        default: "1"
+        type: string
+      skip_upload:
+        description: "Build & save GitHub Artifact only, skip uploading to VPS"
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: pkg-tailscale-openwrt
+  cancel-in-progress: false
+
+env:
+  OPENWRT_RELEASE: "25.12"
+  OPENWRT_ARCH: "aarch64_cortex-a53"
+  GOARCH: "arm64"
+  TS_FEATURES: "osrouter,cli,health,gro,listenrawdisco,advertiseroutes,useroutes,nattraversal,tailnetlock,advertiseexitnode"
+
+jobs:
+  resolve:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.ver.outputs.tag }}
+      version: ${{ steps.ver.outputs.version }}
+      pkg_release: ${{ steps.ver.outputs.pkg_release }}
+      should_build: ${{ steps.check.outputs.should_build }}
+    steps:
+      - name: Resolve Tailscale version
+        id: ver
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_RELEASE: ${{ inputs.pkg_release || '1' }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ -n "$INPUT_VERSION" ]; then
+            RAW="$INPUT_VERSION"
+          else
+            RAW="$(curl -fsSL \
+              -H "Authorization: Bearer ${GH_TOKEN}" \
+              -H "Accept: application/vnd.github+json" \
+              https://api.github.com/repos/tailscale/tailscale/releases/latest \
+              | jq -r '.tag_name')"
+          fi
+          VERSION="${RAW#v}"
+          TAG="v${VERSION}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "pkg_release=${INPUT_RELEASE}" >> "$GITHUB_OUTPUT"
+          echo "Resolved Tailscale ${TAG} (r${INPUT_RELEASE})"
+
+      - name: Check if package already exists in published repo
+        id: check
+        env:
+          REPO_BASE_URL: ${{ vars.REPO_BASE_URL }}
+          EVENT_NAME: ${{ github.event_name }}
+          VERSION: ${{ steps.ver.outputs.version }}
+          PKG_RELEASE: ${{ steps.ver.outputs.pkg_release }}
+        run: |
+          if [ "$EVENT_NAME" != "schedule" ] || [ -z "$REPO_BASE_URL" ]; then
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          PKG_URL="${REPO_BASE_URL%/}/openwrt/${OPENWRT_RELEASE}/${OPENWRT_ARCH}/tailscale-${VERSION}-r${PKG_RELEASE}.apk"
+          if curl -fsI "$PKG_URL" >/dev/null 2>&1; then
+            echo "Package already published at ${PKG_URL}, skipping scheduled rebuild."
+            echo "should_build=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  build:
+    needs: resolve
+    if: ${{ needs.resolve.outputs.should_build == 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout packaging repo
+        uses: actions/checkout@v4
+
+      - name: Checkout tailscale source
+        uses: actions/checkout@v4
+        with:
+          repository: tailscale/tailscale
+          ref: ${{ needs.resolve.outputs.tag }}
+          path: tailscale-src
+          fetch-depth: 1
+
+      - name: Cache Go build & module cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+            ~/.cache/tsgo
+          key: ts-openwrt-${{ env.OPENWRT_ARCH }}-${{ hashFiles('tailscale-src/go.sum', 'tailscale-src/go.toolchain.rev') }}
+          restore-keys: |
+            ts-openwrt-${{ env.OPENWRT_ARCH }}-
+
+      - name: Build multicall binary and pack APK v3
+        env:
+          VERSION: ${{ needs.resolve.outputs.version }}
+          PKG_RELEASE: ${{ needs.resolve.outputs.pkg_release }}
+          SRC_DIR: ${{ github.workspace }}/tailscale-src
+          OUT_DIR: ${{ github.workspace }}/dist
+        run: |
+          chmod +x packages/tailscale-openwrt/build.sh
+          packages/tailscale-openwrt/build.sh
+
+      - name: Upload package artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: tailscale-openwrt-${{ env.OPENWRT_ARCH }}
+          path: dist/*.apk
+          if-no-files-found: error
+          retention-days: 14
+
+  upload:
+    needs: [resolve, build]
+    if: ${{ !inputs.skip_upload }}
+    uses: ./.github/workflows/_upload.yml
+    with:
+      target-path: openwrt/25.12/aarch64_cortex-a53
+      artifact-name: tailscale-openwrt-aarch64_cortex-a53
+    secrets: inherit

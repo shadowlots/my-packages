@@ -1,0 +1,90 @@
+name: Upload Packages to VPS
+
+on:
+  workflow_call:
+    inputs:
+      target-path:
+        description: "Relative destination directory under VPS incoming/ (e.g. openwrt/25.12/aarch64_cortex-a53)"
+        required: true
+        type: string
+      artifact-name:
+        description: "Name of the workflow artifact containing built packages"
+        required: true
+        type: string
+    secrets:
+      VPS_HOST:
+        required: true
+      VPS_PORT:
+        required: false
+      VPS_USER:
+        required: true
+      VPS_SSH_KEY:
+        required: true
+      VPS_SSH_KNOWN_HOSTS:
+        required: true
+
+jobs:
+  upload:
+    runs-on: ubuntu-latest
+    concurrency:
+      group: vps-upload-${{ inputs.target-path }}
+      cancel-in-progress: false
+    steps:
+      - name: Validate target-path
+        env:
+          TARGET_PATH: ${{ inputs.target-path }}
+        run: |
+          if [[ "$TARGET_PATH" =~ \.\. ]] || [[ "$TARGET_PATH" = /* ]] || [[ ! "$TARGET_PATH" =~ ^[a-zA-Z0-9._/-]+$ ]]; then
+            echo "::error::Invalid target-path: $TARGET_PATH"
+            exit 1
+          fi
+
+      - name: Download package artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.artifact-name }}
+          path: ./upload-stage/${{ inputs.target-path }}
+
+      - name: Verify payload is non-empty
+        env:
+          TARGET_PATH: ${{ inputs.target-path }}
+        run: |
+          ls -lh "./upload-stage/${TARGET_PATH}"
+          if [ -z "$(find "./upload-stage/${TARGET_PATH}" -maxdepth 1 -type f \( -name '*.apk' -o -name '*.deb' -o -name '*.ipk' \))" ]; then
+            echo "::error::Artifact '${{ inputs.artifact-name }}' contains no package files (.apk/.deb/.ipk)."
+            exit 1
+          fi
+
+      - name: Setup SSH (strict host key checking)
+        env:
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_SSH_KNOWN_HOSTS: ${{ secrets.VPS_SSH_KNOWN_HOSTS }}
+        run: |
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/id_deploy
+          chmod 600 ~/.ssh/id_deploy
+          printf '%s\n' "$VPS_SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 644 ~/.ssh/known_hosts
+
+      - name: Upload packages via restricted rsync (rrsync)
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_PORT: ${{ secrets.VPS_PORT || '22' }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+          TARGET_PATH: ${{ inputs.target-path }}
+        run: |
+          SSH_OPTS="-i ${HOME}/.ssh/id_deploy -p ${VPS_PORT} -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${HOME}/.ssh/known_hosts"
+
+          # 1. Upload packages first (creates nested target-path via -R; --delay-updates avoids partial reads)
+          rsync -avzR --partial --delay-updates --chmod=D2770,F660 \
+            -e "ssh ${SSH_OPTS}" \
+            "./upload-stage/./${TARGET_PATH}/" \
+            "${VPS_USER}@${VPS_HOST}:."
+
+          # 2. Upload top-level trigger file last so VPS systemd.path fires only after transfer completes
+          printf '%s %s\n' "${TARGET_PATH}" "$(date -u +%FT%TZ)" > .ingest-trigger
+          rsync -avz --chmod=F660 \
+            -e "ssh ${SSH_OPTS}" \
+            .ingest-trigger \
+            "${VPS_USER}@${VPS_HOST}:.ingest-trigger"

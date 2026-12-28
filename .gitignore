@@ -1,0 +1,7 @@
+dist/
+build/
+.tmp/
+*.apk
+*.deb
+*.ipk
+.DS_Store
