@@ -81,27 +81,21 @@ ingest_openwrt() {
   mkdir -p "${dst}"
   echo "==> [openwrt] Ingesting ${#pkgs[@]} package(s) into ${dst}"
 
-  local staged_names=()
   for f in "${pkgs[@]}"; do
     validate_package_file "$f"
     local base
     base="$(basename "$f")"
     install -m 0644 "$f" "${dst}/${base}"
-    staged_names+=("${base}")
   done
 
-  # Sign newly uploaded .apk files and atomically rebuild packages.adb with apk-tools v3
+  # Atomically rebuild and sign packages.adb with apk-tools v3
+  # (matches OpenWrt's own buildbot: packages.adb is signed and hashes every .apk)
   docker run --rm \
     -v "${dst}:/repo" \
     -v "${priv_key}:/keys/sign.pem:ro" \
     "${OPENWRT_APK_IMAGE}" \
     sh -eu -c '
       cd /repo
-      for f in "$@"; do
-        echo "    adbsign: $f"
-        apk adbsign --reset-signatures --sign-key /keys/sign.pem "$f"
-        chmod 644 "$f"
-      done
       echo "    mkndx: packages.adb"
       apk mkndx \
         --allow-untrusted \
@@ -110,7 +104,7 @@ ingest_openwrt() {
         *.apk
       chmod 644 packages.adb.tmp
       mv -f packages.adb.tmp packages.adb
-    ' -- "${staged_names[@]}"
+    '
 
   rm -f "${pkgs[@]}"
   echo "==> [openwrt] Published ${dst}/packages.adb"
