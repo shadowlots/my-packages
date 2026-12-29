@@ -5,8 +5,8 @@ OnSuccess=pkg-signer.service
 [Service]
 Type=oneshot
 User=pkg-indexer
-Group=pkg-pipeline
-SupplementaryGroups=pkg-incoming
+Group=pkg-indexer
+SupplementaryGroups=pkg-incoming pkg-pipeline
 RuntimeDirectory=pkg-indexer
 Environment=XDG_RUNTIME_DIR=/run/pkg-indexer
 Environment=HOME=/home/pkg-indexer
@@ -16,10 +16,10 @@ Environment=MAX_PKG_SIZE_MB=200
 # Environment="ALLOWED_PACKAGES=tailscale"
 ExecStart=/usr/local/bin/pkg-index
 
-# Air-gapped & sandboxed
+# Air-gapped & sandboxed (Note: NoNewPrivileges must stay off so rootless podman can invoke newuidmap;
+# the container itself enforces --security-opt=no-new-privileges --cap-drop=ALL --read-only --network=none)
 PrivateNetwork=yes
 PrivateTmp=yes
-NoNewPrivileges=yes
 ProtectSystem=strict
 ReadWritePaths=/srv/pkg-repo/incoming /srv/pkg-repo/staging /srv/pkg-repo/state /srv/pkg-repo/public /home/pkg-indexer
 InaccessiblePaths=/srv/pkg-repo/keys /srv/pkg-repo/state-signer

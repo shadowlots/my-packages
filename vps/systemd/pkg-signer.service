@@ -4,7 +4,8 @@ Description=Sign staged package repository indexes (offline, isolated keys)
 [Service]
 Type=oneshot
 User=pkg-signer
-Group=pkg-pipeline
+Group=pkg-signer
+SupplementaryGroups=pkg-pipeline
 RuntimeDirectory=pkg-signer
 Environment=XDG_RUNTIME_DIR=/run/pkg-signer
 Environment=HOME=/home/pkg-signer
@@ -12,9 +13,9 @@ Environment=BASE_DIR=/srv/pkg-repo
 ExecStart=/usr/local/bin/pkg-sign
 
 # Air-gapped & sandboxed: ONLY sees keys/, staging/, state-signer/, public/
+# (NoNewPrivileges must stay off so rootless podman can invoke newuidmap; container enforces no-new-privileges)
 PrivateNetwork=yes
 PrivateTmp=yes
-NoNewPrivileges=yes
 ProtectSystem=strict
 ReadOnlyPaths=/srv/pkg-repo/keys
 ReadWritePaths=/srv/pkg-repo/staging /srv/pkg-repo/state-signer /srv/pkg-repo/public /home/pkg-signer
