@@ -23,7 +23,10 @@ run_as_user() {
   mkdir -p "${rt}"
   chown "${user}:${user}" "${rt}"
   chmod 700 "${rt}"
-  sudo -u "${user}" env XDG_RUNTIME_DIR="${rt}" HOME="$(eval echo "~${user}")" "$@"
+  (
+    cd /tmp
+    sudo -u "${user}" env XDG_RUNTIME_DIR="${rt}" HOME="$(eval echo "~${user}")" "$@"
+  )
 }
 
 for u in pkg-indexer pkg-signer; do
