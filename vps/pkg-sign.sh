@@ -19,7 +19,6 @@ APT_TOOLS_IMAGE="${APT_TOOLS_IMAGE:-localhost/pkg-apt-tools:bookworm}"
 
 PODMAN_COMMON=(
   podman --cgroup-manager=cgroupfs run --rm
-  --cgroups=disabled
   --pull=never
   --network=none
   --read-only

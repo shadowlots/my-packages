@@ -25,7 +25,6 @@ ALLOWED_PACKAGES="${ALLOWED_PACKAGES:-}"
 
 PODMAN_COMMON=(
   podman --cgroup-manager=cgroupfs run --rm
-  --cgroups=disabled
   --pull=never
   --network=none
   --read-only
