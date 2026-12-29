@@ -11,11 +11,8 @@ PUBLIC_KEYS_DIR="${BASE_DIR}/public/keys"
 GNUPG_HOME="${KEYS_DIR}/gnupg"
 
 mkdir -p \
-  "${BASE_DIR}/incoming" \
-  "${BASE_DIR}/public" \
   "${PUBLIC_KEYS_DIR}" \
-  "${KEYS_DIR}" \
-  "${BASE_DIR}/state/apt"
+  "${KEYS_DIR}"
 
 chmod 700 "${KEYS_DIR}"
 

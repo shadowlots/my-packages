@@ -16,11 +16,13 @@
 │           ├── tailscale.init      # OpenWrt procd 启动脚本
 │           └── tailscale.conf      # OpenWrt UCI 默认配置
 └── vps/
-    ├── init-keys.sh                # VPS 签名密钥初始化
-    ├── pkg-ingest.sh               # VPS 入库与签名脚本 (flock 加锁)
+    ├── init-keys.sh                # VPS 签名密钥初始化 (pkg-signer)
+    ├── prepare-images.sh           # 预拉取离线 Rootless Podman 镜像
+    ├── pkg-index.sh                # 解析与索引进程 (pkg-indexer，无私钥、断网)
+    ├── pkg-sign.sh                 # 纯签名进程 (pkg-signer，仅见私钥、断网)
     ├── nginx-pkg-repo.conf         # 本地 127.0.0.1:8080 静态发布配置
-    ├── systemd/                    # pkg-ingest.path / pkg-ingest.service
-    └── README.md                   # VPS 权限隔离部署指南
+    ├── systemd/                    # pkg-ingest.path -> pkg-indexer -> pkg-signer
+    └── README.md                   # VPS Rootless Podman 三账号隔离部署指南
 ```
 
 ## GitHub Secrets / Variables 配置

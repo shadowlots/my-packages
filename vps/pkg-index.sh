@@ -1,27 +1,42 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Runs as: pkg-indexer (NO access to /srv/pkg-repo/keys, NO network)
+# Parses untrusted incoming packages and writes unsigned/staged indexes to staging/.
+
+umask 0002
+
 BASE_DIR="${BASE_DIR:-/srv/pkg-repo}"
 INCOMING_DIR="${BASE_DIR}/incoming"
+STAGING_DIR="${BASE_DIR}/staging"
 PUBLIC_DIR="${BASE_DIR}/public"
-KEYS_DIR="${BASE_DIR}/keys"
 STATE_DIR="${BASE_DIR}/state"
-LOCK_FILE="${STATE_DIR}/.ingest.lock"
+LOCK_FILE="${STATE_DIR}/.index.lock"
 TRIGGER_FILE="${INCOMING_DIR}/.ingest-trigger"
 
-OPENWRT_APK_IMAGE="${OPENWRT_APK_IMAGE:-alpine:3.23}"
-ALPINE_APK_IMAGE="${ALPINE_APK_IMAGE:-alpine:3.22}"
+OPENWRT_APK_IMAGE="${OPENWRT_APK_IMAGE:-docker.io/library/alpine:3.23}"
+ALPINE_TOOLS_IMAGE="${ALPINE_TOOLS_IMAGE:-localhost/pkg-alpine-tools:3.22}"
+APT_TOOLS_IMAGE="${APT_TOOLS_IMAGE:-localhost/pkg-apt-tools:bookworm}"
 REPO_ORIGIN="${REPO_ORIGIN:-personal-repo}"
 REPO_LABEL="${REPO_LABEL:-personal-repo}"
 
-# Optional guardrails
 MAX_PKG_SIZE_MB="${MAX_PKG_SIZE_MB:-200}"
-# Space-separated package filename prefixes (e.g. "tailscale mytool"); empty disables allowlist
 ALLOWED_PACKAGES="${ALLOWED_PACKAGES:-}"
 
-mkdir -p "${INCOMING_DIR}" "${PUBLIC_DIR}" "${STATE_DIR}"
+PODMAN_COMMON=(
+  podman run --rm
+  --pull=never
+  --network=none
+  --read-only
+  --cap-drop=ALL
+  --security-opt=no-new-privileges
+  --pids-limit=64
+  --memory=512m
+  --tmpfs /tmp:rw,noexec,nosuid,size=64m
+)
 
-# Serialize all ingest runs to prevent concurrent index corruption
+mkdir -p "${STAGING_DIR}" "${PUBLIC_DIR}" "${STATE_DIR}"
+
 exec 200>"${LOCK_FILE}"
 flock -x 200
 
@@ -61,100 +76,106 @@ validate_package_file() {
   fi
 }
 
-ingest_openwrt() {
+index_openwrt() {
   # Expected target-path: openwrt/<release>/<arch>
   local rel="$1"
   local src="${INCOMING_DIR}/${rel}"
   local dst="${PUBLIC_DIR}/${rel}"
-  local priv_key="${KEYS_DIR}/openwrt-apk-v3.pem"
-
-  [ -f "${priv_key}" ] || { echo "ERROR: Missing OpenWrt key ${priv_key} (run init-keys.sh first)" >&2; exit 1; }
+  local stage="${STAGING_DIR}/${rel}"
 
   shopt -s nullglob
   local pkgs=("${src}"/*.apk)
   shopt -u nullglob
   if [ "${#pkgs[@]}" -eq 0 ]; then
-    echo "==> [openwrt] No .apk files in ${src}, skipping."
+    echo "==> [index/openwrt] No .apk files in ${src}, skipping."
     return 0
   fi
 
-  mkdir -p "${dst}"
-  echo "==> [openwrt] Ingesting ${#pkgs[@]} package(s) into ${dst}"
+  mkdir -p "${dst}" "${stage}"
+  chmod 2775 "${dst}"
+  chmod 2770 "${stage}"
 
-  for f in "${pkgs[@]}"; do
-    validate_package_file "$f"
-    local base
-    base="$(basename "$f")"
-    install -m 0644 "$f" "${dst}/${base}"
-  done
-
-  # Atomically rebuild and sign packages.adb with apk-tools v3
-  # (matches OpenWrt's own buildbot: packages.adb is signed and hashes every .apk)
-  docker run --rm \
-    -v "${dst}:/repo" \
-    -v "${priv_key}:/keys/sign.pem:ro" \
-    "${OPENWRT_APK_IMAGE}" \
-    sh -eu -c '
-      cd /repo
-      echo "    mkndx: packages.adb"
-      apk mkndx \
-        --allow-untrusted \
-        --sign-key /keys/sign.pem \
-        --output packages.adb.tmp \
-        *.apk
-      chmod 644 packages.adb.tmp
-      mv -f packages.adb.tmp packages.adb
-    '
-
-  rm -f "${pkgs[@]}"
-  echo "==> [openwrt] Published ${dst}/packages.adb"
-}
-
-ingest_alpine() {
-  # Expected target-path: alpine/<branch>/<arch>
-  local rel="$1"
-  local src="${INCOMING_DIR}/${rel}"
-  local dst="${PUBLIC_DIR}/${rel}"
-  local priv_key="${KEYS_DIR}/alpine-apk-v2.rsa"
-  local pub_key_name
-  pub_key_name="$(basename "$(ls "${PUBLIC_DIR}/keys/"*-alpine.rsa.pub 2>/dev/null | head -n1 || echo "personal-repo-alpine.rsa.pub")")"
-
-  [ -f "${priv_key}" ] || { echo "ERROR: Missing Alpine key ${priv_key} (run init-keys.sh first)" >&2; exit 1; }
-
-  shopt -s nullglob
-  local pkgs=("${src}"/*.apk)
-  shopt -u nullglob
-  if [ "${#pkgs[@]}" -eq 0 ]; then
-    echo "==> [alpine] No .apk files in ${src}, skipping."
-    return 0
-  fi
-
-  mkdir -p "${dst}"
-  echo "==> [alpine] Ingesting ${#pkgs[@]} package(s) into ${dst}"
+  echo "==> [index/openwrt] Staging ${#pkgs[@]} package(s) into ${dst}"
   for f in "${pkgs[@]}"; do
     validate_package_file "$f"
     install -m 0644 "$f" "${dst}/$(basename "$f")"
   done
 
-  docker run --rm \
-    -v "${dst}:/repo" \
-    -v "${priv_key}:/keys/${pub_key_name%.pub}:ro" \
-    -e "SIGN_KEY=/keys/${pub_key_name%.pub}" \
-    "${ALPINE_APK_IMAGE}" \
+  # Generate an ephemeral throwaway staging keypair (NOT the production key) so
+  # apk adbsign in pkg-signer can strictly verify the handoff before re-signing.
+  local tmp_key_dir
+  tmp_key_dir="$(mktemp -d)"
+  trap 'rm -rf "${tmp_key_dir}"' RETURN
+  openssl ecparam -name prime256v1 -genkey -noout -out "${tmp_key_dir}/staging.pem"
+  chmod 600 "${tmp_key_dir}/staging.pem"
+  openssl pkey -in "${tmp_key_dir}/staging.pem" -pubout -out "${stage}/staging.pub"
+  chmod 640 "${stage}/staging.pub"
+
+  "${PODMAN_COMMON[@]}" \
+    -v "${dst}:/repo:ro" \
+    -v "${stage}:/stage:rw" \
+    -v "${tmp_key_dir}/staging.pem:/tmp-key/staging.pem:ro" \
+    "${OPENWRT_APK_IMAGE}" \
     sh -eu -c '
-      apk add --no-cache abuild >/dev/null
       cd /repo
-      apk index --allow-untrusted --rewrite-arch "$(basename /repo)" -o APKINDEX.tar.gz.tmp *.apk
-      abuild-sign -k "${SIGN_KEY}" APKINDEX.tar.gz.tmp
-      chmod 644 APKINDEX.tar.gz.tmp
-      mv -f APKINDEX.tar.gz.tmp APKINDEX.tar.gz
+      apk mkndx \
+        --allow-untrusted \
+        --sign-key /tmp-key/staging.pem \
+        --output /stage/packages.adb.tmp \
+        *.apk
+      chmod 660 /stage/packages.adb.tmp
+      mv -f /stage/packages.adb.tmp /stage/packages.adb
+    '
+
+  rm -rf "${tmp_key_dir}"
+  trap - RETURN
+  rm -f "${pkgs[@]}"
+  echo "==> [index/openwrt] Staged ${stage}/packages.adb for signing"
+}
+
+index_alpine() {
+  # Expected target-path: alpine/<branch>/<arch>
+  local rel="$1"
+  local src="${INCOMING_DIR}/${rel}"
+  local dst="${PUBLIC_DIR}/${rel}"
+  local stage="${STAGING_DIR}/${rel}"
+  local arch="${rel##*/}"
+
+  shopt -s nullglob
+  local pkgs=("${src}"/*.apk)
+  shopt -u nullglob
+  if [ "${#pkgs[@]}" -eq 0 ]; then
+    echo "==> [index/alpine] No .apk files in ${src}, skipping."
+    return 0
+  fi
+
+  mkdir -p "${dst}" "${stage}"
+  chmod 2775 "${dst}"
+  chmod 2770 "${stage}"
+
+  echo "==> [index/alpine] Staging ${#pkgs[@]} package(s) into ${dst}"
+  for f in "${pkgs[@]}"; do
+    validate_package_file "$f"
+    install -m 0644 "$f" "${dst}/$(basename "$f")"
+  done
+
+  "${PODMAN_COMMON[@]}" \
+    -v "${dst}:/repo:ro" \
+    -v "${stage}:/stage:rw" \
+    -e "ARCH=${arch}" \
+    "${ALPINE_TOOLS_IMAGE}" \
+    sh -eu -c '
+      cd /repo
+      apk index --allow-untrusted --rewrite-arch "${ARCH}" -o /stage/APKINDEX.tar.gz.tmp *.apk
+      chmod 660 /stage/APKINDEX.tar.gz.tmp
+      mv -f /stage/APKINDEX.tar.gz.tmp /stage/APKINDEX.tar.gz
     '
 
   rm -f "${pkgs[@]}"
-  echo "==> [alpine] Published ${dst}/APKINDEX.tar.gz"
+  echo "==> [index/alpine] Staged ${stage}/APKINDEX.tar.gz for signing"
 }
 
-ingest_apt() {
+index_apt() {
   # Expected target-path: apt/<distro>/<codename>/<arch>
   local rel="$1"
   local src="${INCOMING_DIR}/${rel}"
@@ -165,26 +186,22 @@ ingest_apt() {
     exit 1
   fi
 
-  command -v reprepro >/dev/null 2>&1 || { echo "ERROR: reprepro not installed on host" >&2; exit 1; }
-  command -v gpg >/dev/null 2>&1 || { echo "ERROR: gpg not installed on host" >&2; exit 1; }
-
   shopt -s nullglob
   local pkgs=("${src}"/*.deb)
   shopt -u nullglob
   if [ "${#pkgs[@]}" -eq 0 ]; then
-    echo "==> [apt] No .deb files in ${src}, skipping."
+    echo "==> [index/apt] No .deb files in ${src}, skipping."
     return 0
   fi
 
-  local gnupg_home="${KEYS_DIR}/gnupg"
-  local key_id
-  key_id="$(GNUPGHOME="${gnupg_home}" gpg --list-secret-keys --with-colons | awk -F: '/^fpr:/ {print $10; exit}')"
-  [ -n "${key_id}" ] || { echo "ERROR: No GPG secret key found in ${gnupg_home}" >&2; exit 1; }
-
   local repo_base="${STATE_DIR}/apt/${distro}"
   local repo_out="${PUBLIC_DIR}/apt/${distro}"
-  mkdir -p "${repo_base}/conf" "${repo_out}"
+  local stage="${STAGING_DIR}/apt/${distro}/${codename}"
+  mkdir -p "${repo_base}/conf" "${repo_out}" "${stage}"
+  chmod 2775 "${repo_out}"
+  chmod 2770 "${stage}"
 
+  # Notice: NO SignWith here! pkg-indexer generates unsigned Release only.
   if ! grep -qx "Codename: ${codename}" "${repo_base}/conf/distributions" 2>/dev/null; then
     cat >> "${repo_base}/conf/distributions" <<EOF
 
@@ -195,21 +212,31 @@ Codename: ${codename}
 Architectures: amd64 arm64
 Components: main
 Description: Personal APT repository (${distro}/${codename})
-SignWith: ${key_id}
 EOF
   fi
 
-  echo "==> [apt] Ingesting ${#pkgs[@]} package(s) into ${distro}/${codename}"
+  local deb_names=()
   for deb in "${pkgs[@]}"; do
     validate_package_file "${deb}"
-    GNUPGHOME="${gnupg_home}" reprepro \
-      -b "${repo_base}" \
-      --outdir "${repo_out}" \
-      includedeb "${codename}" "${deb}"
+    deb_names+=("$(basename "${deb}")")
   done
 
+  echo "==> [index/apt] Indexing ${#pkgs[@]} package(s) into ${distro}/${codename} (unsigned)"
+  "${PODMAN_COMMON[@]}" \
+    -v "${src}:/incoming:ro" \
+    -v "${repo_base}:/state:rw" \
+    -v "${repo_out}:/public:rw" \
+    -e "CODENAME=${codename}" \
+    "${APT_TOOLS_IMAGE}" \
+    sh -eu -c '
+      for name in "$@"; do
+        reprepro -b /state --outdir /public includedeb "${CODENAME}" "/incoming/${name}"
+      done
+    ' -- "${deb_names[@]}"
+
+  install -m 0660 "${repo_out}/dists/${codename}/Release" "${stage}/Release"
   rm -f "${pkgs[@]}"
-  echo "==> [apt] Published ${repo_out}/dists/${codename}"
+  echo "==> [index/apt] Staged ${stage}/Release for signing"
 }
 
 dispatch_target() {
@@ -219,9 +246,9 @@ dispatch_target() {
 
   local kind="${rel%%/*}"
   case "${kind}" in
-    openwrt) ingest_openwrt "${rel}" ;;
-    alpine)  ingest_alpine "${rel}" ;;
-    apt)     ingest_apt "${rel}" ;;
+    openwrt) index_openwrt "${rel}" ;;
+    alpine)  index_alpine "${rel}" ;;
+    apt)     index_apt "${rel}" ;;
     *)
       echo "ERROR: Unsupported target kind '${kind}' in '${rel}'" >&2
       exit 1
@@ -234,10 +261,9 @@ if [ "$#" -gt 0 ]; then
     dispatch_target "${target}"
   done
 else
-  # Auto-discover all subdirectories under incoming/ that contain package files
   mapfile -t dirs < <(find "${INCOMING_DIR}" -type f \( -name '*.apk' -o -name '*.deb' \) ! -name '.*' -printf '%h\n' | sort -u)
   if [ "${#dirs[@]}" -eq 0 ]; then
-    echo "==> No pending packages in ${INCOMING_DIR}"
+    echo "==> [index] No pending packages in ${INCOMING_DIR}"
   else
     for d in "${dirs[@]}"; do
       rel="${d#"${INCOMING_DIR}/"}"
@@ -246,5 +272,4 @@ else
   fi
 fi
 
-# Clean up trigger file if present
 rm -f "${TRIGGER_FILE}"

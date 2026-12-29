@@ -3,7 +3,7 @@ Description=Watch incoming package trigger file for personal package repo
 
 [Path]
 PathChanged=/srv/pkg-repo/incoming/.ingest-trigger
-Unit=pkg-ingest.service
+Unit=pkg-indexer.service
 
 [Install]
 WantedBy=multi-user.target
