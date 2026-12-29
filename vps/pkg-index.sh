@@ -200,15 +200,24 @@ Description: Personal APT repository (${distro}/${codename})
 EOF
   fi
 
+  # Stage .deb files owned by pkg-indexer so rootless Podman (which only maps
+  # primary UID/GID, not supplementary group pkg-incoming) can read them cleanly.
+  local tmp_deb_dir
+  tmp_deb_dir="$(mktemp -d)"
+  trap 'rm -rf "${tmp_deb_dir}"' RETURN
+
   local deb_names=()
   for deb in "${pkgs[@]}"; do
     validate_package_file "${deb}"
-    deb_names+=("$(basename "${deb}")")
+    local base
+    base="$(basename "${deb}")"
+    install -m 0644 "${deb}" "${tmp_deb_dir}/${base}"
+    deb_names+=("${base}")
   done
 
   echo "==> [index/apt] Indexing ${#pkgs[@]} package(s) into ${distro}/${codename} (unsigned)"
   "${PODMAN_COMMON[@]}" \
-    -v "${src}:/incoming:ro" \
+    -v "${tmp_deb_dir}:/incoming:ro" \
     -v "${repo_base}:/state:rw" \
     -v "${repo_out}:/public:rw" \
     -e "CODENAME=${codename}" \
@@ -221,6 +230,8 @@ EOF
       chmod 2775 "/public/dists/${CODENAME}"
     ' -- "${deb_names[@]}"
 
+  rm -rf "${tmp_deb_dir}"
+  trap - RETURN
   install -m 0660 "${repo_out}/dists/${codename}/Release" "${stage}/Release"
   rm -f "${pkgs[@]}"
   echo "==> [index/apt] Staged ${stage}/Release for signing"
