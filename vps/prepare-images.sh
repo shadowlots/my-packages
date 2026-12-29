@@ -31,17 +31,17 @@ run_as_user() {
 
 for u in pkg-indexer pkg-signer; do
   echo "==> [${u}] Pulling docker.io/library/alpine:3.23 (OpenWrt 25.12 APK v3)"
-  run_as_user "${u}" podman pull docker.io/library/alpine:3.23
+  run_as_user "${u}" podman --cgroup-manager=cgroupfs pull docker.io/library/alpine:3.23
 
   if [ "${BUILD_ALL}" -eq 1 ]; then
     echo "==> [${u}] Building localhost/pkg-alpine-tools:3.22"
-    run_as_user "${u}" podman build -t localhost/pkg-alpine-tools:3.22 - <<'EOF'
+    run_as_user "${u}" podman --cgroup-manager=cgroupfs build --isolation=chroot -t localhost/pkg-alpine-tools:3.22 - <<'EOF'
 FROM docker.io/library/alpine:3.22
 RUN apk add --no-cache abuild
 EOF
 
     echo "==> [${u}] Building localhost/pkg-apt-tools:bookworm"
-    run_as_user "${u}" podman build -t localhost/pkg-apt-tools:bookworm - <<'EOF'
+    run_as_user "${u}" podman --cgroup-manager=cgroupfs build --isolation=chroot -t localhost/pkg-apt-tools:bookworm - <<'EOF'
 FROM docker.io/library/debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends reprepro gnupg && rm -rf /var/lib/apt/lists/*
 EOF
