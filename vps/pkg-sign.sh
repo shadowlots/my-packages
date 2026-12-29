@@ -41,7 +41,6 @@ sign_openwrt() {
 
   [ -f "${priv_key}" ] || { echo "ERROR: Missing OpenWrt key ${priv_key}" >&2; exit 1; }
   [ -f "${stage}/packages.adb" ] || return 0
-  [ -f "${stage}/staging.pub" ] || { echo "ERROR: Missing staging.pub in ${stage}" >&2; exit 1; }
 
   echo "==> [sign/openwrt] Signing ${rel}/packages.adb (offline rootless podman)"
   local work_dir
@@ -51,15 +50,18 @@ sign_openwrt() {
 
   "${PODMAN_COMMON[@]}" \
     -v "${work_dir}:/work:rw" \
-    -v "${stage}/staging.pub:/staging-keys/staging.pem:ro" \
     -v "${priv_key}:/keys/sign.pem:ro" \
+    -v "${PUBLIC_DIR}/keys:/pubkeys:ro" \
     "${OPENWRT_APK_IMAGE}" \
     sh -eu -c '
-      apk adbsign \
-        --keys-dir /staging-keys \
+      before_size="$(stat -c%s /work/packages.adb)"
+      apk --allow-untrusted adbsign \
         --reset-signatures \
         --sign-key /keys/sign.pem \
         /work/packages.adb
+      after_size="$(stat -c%s /work/packages.adb)"
+      [ "${after_size}" -gt "${before_size}" ] || { echo "ERROR: signature not added"; exit 1; }
+      apk --keys-dir /pubkeys adbdump /work/packages.adb >/dev/null
       chmod 644 /work/packages.adb
     '
 
@@ -68,7 +70,7 @@ sign_openwrt() {
 
   rm -rf "${work_dir}"
   trap - RETURN
-  rm -f "${stage}/packages.adb" "${stage}/staging.pub"
+  rm -f "${stage}/packages.adb"
   echo "==> [sign/openwrt] Published signed ${dst}/packages.adb"
 }
 

@@ -99,34 +99,21 @@ index_openwrt() {
     install -m 0644 "$f" "${dst}/$(basename "$f")"
   done
 
-  # Generate an ephemeral throwaway staging keypair (NOT the production key) so
-  # apk adbsign in pkg-signer can strictly verify the handoff before re-signing.
-  local tmp_key_dir
-  tmp_key_dir="$(mktemp -d)"
-  trap 'rm -rf "${tmp_key_dir}"' RETURN
-  openssl ecparam -name prime256v1 -genkey -noout -out "${tmp_key_dir}/staging.pem"
-  chmod 600 "${tmp_key_dir}/staging.pem"
-  openssl pkey -in "${tmp_key_dir}/staging.pem" -pubout -out "${stage}/staging.pub"
-  chmod 640 "${stage}/staging.pub"
-
+  # Generate unsigned packages.adb (NO production signing key in pkg-indexer)
   "${PODMAN_COMMON[@]}" \
     -v "${dst}:/repo:ro" \
     -v "${stage}:/stage:rw" \
-    -v "${tmp_key_dir}/staging.pem:/tmp-key/staging.pem:ro" \
     "${OPENWRT_APK_IMAGE}" \
     sh -eu -c '
       cd /repo
       apk mkndx \
         --allow-untrusted \
-        --sign-key /tmp-key/staging.pem \
         --output /stage/packages.adb.tmp \
         *.apk
       chmod 660 /stage/packages.adb.tmp
       mv -f /stage/packages.adb.tmp /stage/packages.adb
     '
 
-  rm -rf "${tmp_key_dir}"
-  trap - RETURN
   rm -f "${pkgs[@]}"
   echo "==> [index/openwrt] Staged ${stage}/packages.adb for signing"
 }
