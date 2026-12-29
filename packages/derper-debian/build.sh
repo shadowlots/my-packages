@@ -34,8 +34,12 @@ PKG_FILENAME="tailscale-derper_${VERSION}-${PKG_RELEASE}_${TARGET_GOARCH}.deb"
 echo "==> Packing Debian package via nfpm: ${PKG_FILENAME}"
 
 export VERSION PKG_RELEASE BIN_PATH SCRIPT_DIR
+envsubst '${VERSION} ${PKG_RELEASE} ${BIN_PATH} ${SCRIPT_DIR}' \
+  < "${SCRIPT_DIR}/nfpm.yaml" \
+  > "${WORK_DIR}/nfpm.yaml"
+
 nfpm package \
-  --config "${SCRIPT_DIR}/nfpm.yaml" \
+  --config "${WORK_DIR}/nfpm.yaml" \
   --packager deb \
   --target "${OUT_DIR}/${PKG_FILENAME}"
 
