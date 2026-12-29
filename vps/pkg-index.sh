@@ -214,9 +214,11 @@ EOF
     -e "CODENAME=${codename}" \
     "${APT_TOOLS_IMAGE}" \
     sh -eu -c '
+      umask 0002
       for name in "$@"; do
         reprepro -b /state --outdir /public includedeb "${CODENAME}" "/incoming/${name}"
       done
+      chmod 2775 "/public/dists/${CODENAME}"
     ' -- "${deb_names[@]}"
 
   install -m 0660 "${repo_out}/dists/${codename}/Release" "${stage}/Release"

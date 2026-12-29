@@ -1,0 +1,7 @@
+# /etc/default/derper - Tailscale DERP server options
+# Edit DERPER_OPTS and then run: sudo systemctl enable --now derper
+
+# Example (custom HTTPS port + manual TLS cert + verify-clients against local tailscaled):
+# DERPER_OPTS="-hostname derp.example.com -a :8443 -http-port -1 -stun-port 3478 -certmode manual -certdir /etc/derper/certs -verify-clients"
+
+DERPER_OPTS="-a :8443 -http-port -1 -stun-port 3478 -certmode manual -certdir /etc/derper/certs"

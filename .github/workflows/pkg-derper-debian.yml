@@ -1,0 +1,165 @@
+name: Build tailscale-derper (Debian amd64)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "packages/derper-debian/**"
+      - ".github/workflows/pkg-derper-debian.yml"
+  schedule:
+    # 每周一北京时间 04:15 检查上游新版本
+    - cron: "15 20 * * 0"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Tailscale version tag (leave empty for latest release, e.g. 1.106.7 or v1.106.7)"
+        required: false
+        default: ""
+        type: string
+      pkg_release:
+        description: "Override PKG_RELEASE from packages/derper-debian/pkg.env (leave empty to use pkg.env)"
+        required: false
+        default: ""
+        type: string
+      force_rebuild:
+        description: "Build even if VERSION-PKG_RELEASE already exists in REPO_BASE_URL"
+        required: false
+        default: false
+        type: boolean
+      skip_upload:
+        description: "Build & save GitHub Artifact only, skip uploading to VPS"
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: pkg-derper-debian
+  cancel-in-progress: false
+
+env:
+  DEBIAN_SUITE: "stable"
+  DEB_ARCH: "amd64"
+  TARGET_GOARCH: "amd64"
+
+jobs:
+  resolve:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.ver.outputs.tag }}
+      version: ${{ steps.ver.outputs.version }}
+      pkg_release: ${{ steps.ver.outputs.pkg_release }}
+      should_build: ${{ steps.check.outputs.should_build }}
+    steps:
+      - name: Checkout packaging repo
+        uses: actions/checkout@v4
+
+      - name: Resolve Tailscale version and PKG_RELEASE
+        id: ver
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_RELEASE: ${{ inputs.pkg_release }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ -n "$INPUT_VERSION" ]; then
+            RAW="$INPUT_VERSION"
+          else
+            RAW="$(curl -fsSL \
+              -H "Authorization: Bearer ${GH_TOKEN}" \
+              -H "Accept: application/vnd.github+json" \
+              https://api.github.com/repos/tailscale/tailscale/releases/latest \
+              | jq -r '.tag_name')"
+          fi
+          VERSION="${RAW#v}"
+          TAG="v${VERSION}"
+
+          if [ -n "$INPUT_RELEASE" ]; then
+            PKG_RELEASE="$INPUT_RELEASE"
+          else
+            # shellcheck source=/dev/null
+            source packages/derper-debian/pkg.env
+            PKG_RELEASE="${PKG_RELEASE:-1}"
+          fi
+
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "pkg_release=${PKG_RELEASE}" >> "$GITHUB_OUTPUT"
+          echo "Resolved Tailscale derper ${TAG}-${PKG_RELEASE}"
+
+      - name: Check if package already exists in published repo
+        id: check
+        env:
+          REPO_BASE_URL: ${{ vars.REPO_BASE_URL }}
+          FORCE_REBUILD: ${{ inputs.force_rebuild }}
+          VERSION: ${{ steps.ver.outputs.version }}
+          PKG_RELEASE: ${{ steps.ver.outputs.pkg_release }}
+        run: |
+          if [ "$FORCE_REBUILD" = "true" ] || [ -z "$REPO_BASE_URL" ]; then
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          PKG_URL="${REPO_BASE_URL%/}/apt/debian/pool/main/t/tailscale-derper/tailscale-derper_${VERSION}-${PKG_RELEASE}_${DEB_ARCH}.deb"
+          if curl -fsI "$PKG_URL" >/dev/null 2>&1; then
+            echo "::notice::Package already published at ${PKG_URL}. Bump PKG_RELEASE in packages/derper-debian/pkg.env to publish a new build."
+            echo "should_build=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  build:
+    needs: resolve
+    if: ${{ needs.resolve.outputs.should_build == 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout packaging repo
+        uses: actions/checkout@v4
+
+      - name: Checkout tailscale source
+        uses: actions/checkout@v4
+        with:
+          repository: tailscale/tailscale
+          ref: ${{ needs.resolve.outputs.tag }}
+          path: tailscale-src
+          fetch-depth: 1
+
+      - name: Cache Go build & module cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+            ~/.cache/tsgo
+          key: ts-derper-${{ env.TARGET_GOARCH }}-${{ hashFiles('tailscale-src/go.sum', 'tailscale-src/go.toolchain.rev') }}
+          restore-keys: |
+            ts-derper-${{ env.TARGET_GOARCH }}-
+
+      - name: Install nFPM
+        run: |
+          go install github.com/goreleaser/nfpm/v2/cmd/nfpm@latest
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+      - name: Build derper and pack .deb
+        env:
+          VERSION: ${{ needs.resolve.outputs.version }}
+          PKG_RELEASE: ${{ needs.resolve.outputs.pkg_release }}
+          SRC_DIR: ${{ github.workspace }}/tailscale-src
+          OUT_DIR: ${{ github.workspace }}/dist
+        run: |
+          chmod +x packages/derper-debian/build.sh
+          packages/derper-debian/build.sh
+
+      - name: Upload package artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: tailscale-derper-debian-${{ env.DEB_ARCH }}
+          path: dist/*.deb
+          if-no-files-found: error
+          retention-days: 14
+
+  upload:
+    needs: [resolve, build]
+    if: ${{ !inputs.skip_upload }}
+    uses: ./.github/workflows/_upload.yml
+    with:
+      target-path: apt/debian/stable/amd64
+      artifact-name: tailscale-derper-debian-amd64
+    secrets: inherit

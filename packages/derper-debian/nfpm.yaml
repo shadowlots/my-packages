@@ -1,0 +1,53 @@
+name: "tailscale-derper"
+arch: "amd64"
+platform: "linux"
+version: "${VERSION}"
+release: "${PKG_RELEASE}"
+section: "net"
+priority: "optional"
+maintainer: "Personal Package Repo <repo@localhost>"
+description: |
+  Tailscale DERP (Detoured Encrypted Routing Protocol) relay server.
+  Custom static build from tailscale.com/cmd/derper.
+homepage: "https://tailscale.com"
+license: "BSD-3-Clause"
+
+provides:
+  - derper
+
+depends:
+  - ca-certificates
+
+contents:
+  - src: "${BIN_PATH}"
+    dst: /usr/bin/derper
+    file_info:
+      mode: 0755
+      owner: root
+      group: root
+
+  - src: "${SCRIPT_DIR}/files/derper.service"
+    dst: /lib/systemd/system/derper.service
+    file_info:
+      mode: 0644
+      owner: root
+      group: root
+
+  - src: "${SCRIPT_DIR}/files/derper.default"
+    dst: /etc/default/derper
+    type: config|noreplace
+    file_info:
+      mode: 0644
+      owner: root
+      group: root
+
+  - dst: /etc/derper/certs
+    type: dir
+    file_info:
+      mode: 0750
+      owner: root
+      group: root
+
+scripts:
+  postinstall: "${SCRIPT_DIR}/scripts/postinstall.sh"
+  preremove: "${SCRIPT_DIR}/scripts/preremove.sh"

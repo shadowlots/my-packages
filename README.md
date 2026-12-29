@@ -8,13 +8,19 @@
 .
 ├── .github/workflows/
 │   ├── _upload.yml                 # 通用复用上传 workflow (rrsync 受限只写上传)
-│   └── pkg-tailscale-openwrt.yml   # Tailscale (OpenWrt 25.12 aarch64_cortex-a53)
+│   ├── pkg-tailscale-openwrt.yml   # Tailscale (OpenWrt 25.12 aarch64_cortex-a53)
+│   └── pkg-derper-debian.yml       # Tailscale DERP Server (Debian amd64)
 ├── packages/
-│   └── tailscale-openwrt/
-│       ├── build.sh                # Tailscale multicall 编译与 APK v3 打包脚本
-│       └── files/
-│           ├── tailscale.init      # OpenWrt procd 启动脚本
-│           └── tailscale.conf      # OpenWrt UCI 默认配置
+│   ├── tailscale-openwrt/
+│   │   ├── pkg.env                 # PKG_RELEASE 版本号管理
+│   │   ├── build.sh                # Tailscale multicall 编译与 APK v3 打包脚本
+│   │   └── files/                  # OpenWrt 25.12 官方 procd / UCI 配置
+│   └── derper-debian/
+│       ├── pkg.env                 # PKG_RELEASE 版本号管理
+│       ├── build.sh                # derper 静态编译与 nfpm .deb 打包脚本
+│       ├── nfpm.yaml               # Debian 打包元数据
+│       ├── files/                  # derper.service / derper.default
+│       └── scripts/                # postinstall / preremove
 └── vps/
     ├── init-keys.sh                # VPS 签名密钥初始化 (pkg-signer)
     ├── prepare-images.sh           # 预拉取离线 Rootless Podman 镜像
