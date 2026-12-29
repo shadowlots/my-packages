@@ -21,5 +21,7 @@ ExecStart=/usr/local/bin/pkg-index
 PrivateNetwork=yes
 PrivateTmp=yes
 ProtectSystem=strict
+MemoryMax=512M
+TasksMax=128
 ReadWritePaths=/srv/pkg-repo/incoming /srv/pkg-repo/staging /srv/pkg-repo/state /srv/pkg-repo/public /home/pkg-indexer
 InaccessiblePaths=/srv/pkg-repo/keys /srv/pkg-repo/state-signer

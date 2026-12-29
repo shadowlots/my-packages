@@ -24,14 +24,13 @@ MAX_PKG_SIZE_MB="${MAX_PKG_SIZE_MB:-200}"
 ALLOWED_PACKAGES="${ALLOWED_PACKAGES:-}"
 
 PODMAN_COMMON=(
-  podman run --rm
+  podman --cgroup-manager=cgroupfs run --rm
+  --cgroups=disabled
   --pull=never
   --network=none
   --read-only
   --cap-drop=ALL
   --security-opt=no-new-privileges
-  --pids-limit=64
-  --memory=512m
   --tmpfs /tmp:rw,noexec,nosuid,size=64m
 )
 

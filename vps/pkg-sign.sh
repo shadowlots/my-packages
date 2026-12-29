@@ -18,14 +18,13 @@ ALPINE_TOOLS_IMAGE="${ALPINE_TOOLS_IMAGE:-localhost/pkg-alpine-tools:3.22}"
 APT_TOOLS_IMAGE="${APT_TOOLS_IMAGE:-localhost/pkg-apt-tools:bookworm}"
 
 PODMAN_COMMON=(
-  podman run --rm
+  podman --cgroup-manager=cgroupfs run --rm
+  --cgroups=disabled
   --pull=never
   --network=none
   --read-only
   --cap-drop=ALL
   --security-opt=no-new-privileges
-  --pids-limit=32
-  --memory=256m
   --tmpfs /tmp:rw,noexec,nosuid,size=32m
 )
 
